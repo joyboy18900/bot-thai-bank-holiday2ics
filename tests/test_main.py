@@ -1,6 +1,10 @@
 import unittest
 from unittest.mock import patch, MagicMock
-from main import get_bot_holidays_with_selenium
+import os
+import re
+import tempfile
+from datetime import datetime
+from main import get_bot_holidays_with_selenium, create_ics_file
 
 class TestHolidayScraper(unittest.TestCase):
     @patch("main.webdriver.Chrome")
@@ -102,6 +106,43 @@ class TestHolidayScraper(unittest.TestCase):
         """
         holidays = get_bot_holidays_with_selenium()
         self.assertEqual(len(holidays), 0)
+
+class TestStableUid(unittest.TestCase):
+    def _uids(self, holidays):
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                create_ics_file(holidays)
+                with open(os.path.join("output", "thai_bank_holidays_2026.ics"), encoding="utf-8") as f:
+                    return re.findall(r"^UID:(.+)$", f.read(), re.M)
+            finally:
+                os.chdir(cwd)
+
+    def test_uid_is_same_across_runs(self):
+        holidays = [
+            {'date': datetime(2026, 1, 1), 'name': "วันขึ้นปีใหม่", 'description': "d", 'location': "Thailand"},
+            {'date': datetime(2026, 4, 13), 'name': "วันสงกรานต์", 'description': "d", 'location': "Thailand"},
+        ]
+        first = self._uids(holidays)
+        second = self._uids(holidays)
+        self.assertEqual(len(first), 2)
+        self.assertEqual(sorted(first), sorted(second))
+        self.assertEqual(len(set(first)), 2)
+
+    def test_same_holiday_in_different_years_gets_different_uid(self):
+        def uid_for(year):
+            cwd = os.getcwd()
+            with tempfile.TemporaryDirectory() as tmp:
+                os.chdir(tmp)
+                try:
+                    create_ics_file([{'date': datetime(year, 1, 1), 'name': "วันขึ้นปีใหม่", 'description': "d", 'location': "Thailand"}])
+                    with open(os.path.join("output", f"thai_bank_holidays_{year}.ics"), encoding="utf-8") as f:
+                        return re.findall(r"^UID:(.+)$", f.read(), re.M)[0]
+                finally:
+                    os.chdir(cwd)
+        self.assertNotEqual(uid_for(2026), uid_for(2027))
+
 
 if __name__ == "__main__":
     unittest.main()
