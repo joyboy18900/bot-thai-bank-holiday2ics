@@ -141,8 +141,8 @@ def create_ics_file(holidays, project_name="thai_bank_holidays"):
         event.description = holiday['description']
         event.location = holiday['location']
 
-        # Use UUID for reliable unique identifiers
-        event.uid = str(uuid.uuid4())
+        # Stable UID (same date + name -> same UID) so re-importing updates events instead of duplicating
+        event.uid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"bot-thai-bank-holiday2ics/{holiday['date']:%Y-%m-%d}/{holiday['name']}"))
 
         # Add property for iOS compatibility
         event.extra.append(ContentLine(name="X-APPLE-TRAVEL-ADVISORY-BEHAVIOR", value="AUTOMATIC"))
