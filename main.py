@@ -1,4 +1,6 @@
 import os
+import re
+import time
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
@@ -35,7 +37,102 @@ def infer_year_from_weekdays(entries, today_year, window=5):
             continue
     return None
 
-# Scrape holiday data from the Bank of Thailand website
+BOT_URL = "https://www.bot.or.th/th/financial-institutions-holiday.html"
+YEAR_TITLE_SELECTOR = ".section-title h3"
+NEXT_YEAR_SELECTOR = ".section-title .arrow-next .right"
+MAX_YEARS = 10  # safety cap for the next-year loop
+
+def year_label(page_source):
+    """Text of the year header on the page (e.g. '2569'), or None."""
+    node = BeautifulSoup(page_source, 'html.parser').select_one(YEAR_TITLE_SELECTOR)
+    return node.text.strip() if node and node.text.strip() else None
+
+def year_from_label(label):
+    """Convert a page year label to a Christian Era year (accepts BE or CE)."""
+    match = re.search(r'\d{4}', label or '')
+    if not match:
+        return None
+    year = int(match.group(0))
+    return year - 543 if year >= 2400 else year
+
+# Parse one page of holidays. Year source: page year header, else weekday names,
+# else page title, else today's year.
+def parse_holidays(page_source, today_year):
+    soup = BeautifulSoup(page_source, 'html.parser')
+    holidays = []
+    month_mapping = map_thai_month_to_english()
+
+    target_year = today_year  # Last-resort fallback
+    page_title = soup.find('h1', class_='page-title')
+    if page_title and page_title.text:
+        title_year = year_from_label(page_title.text)
+        if title_year:
+            target_year = title_year
+
+    raw = []
+    for month_group in soup.select(".holiday-group"):
+        month_name = month_group.select_one(".month-title h3")
+        if not month_name:
+            continue
+
+        month_english = month_mapping.get(month_name.text.strip(), None)
+        if not month_english:
+            continue
+
+        for item in month_group.select(".month-holiday-item"):
+            try:
+                date_text = item.select_one(".item-desc h3:nth-child(1)")
+                holiday_name = item.select_one(".item-desc h3:nth-child(2)")
+
+                if not date_text or not holiday_name:
+                    continue
+
+                parts = date_text.text.split()
+                day = int(parts[1])
+                month_num = list(month_mapping.values()).index(month_english) + 1
+                raw.append((month_num, day, THAI_WEEKDAYS.get(parts[0]), holiday_name.text.strip()))
+            except Exception:
+                continue
+
+    entries = [(m, d, w) for m, d, w, _ in raw if w is not None]
+    target_year = (
+        year_from_label(year_label(page_source))
+        or infer_year_from_weekdays(entries, today_year)
+        or target_year
+    )
+
+    for month_num, day, _, name in raw:
+        try:
+            holiday_date = datetime(target_year, month_num, day)
+        except ValueError:
+            continue
+        holidays.append({
+            'date': holiday_date,
+            'name': name,
+            'description': f"Holiday observed on {holiday_date.strftime('%d %B %Y')}.",
+            'location': "Thailand"
+        })
+    return holidays
+
+# Click the next-year arrow. Returns True if the page moved to another year.
+def go_to_next_year(driver):
+    before = year_label(driver.page_source)
+    if before is None:
+        return False
+    try:
+        arrow = driver.find_element(By.CSS_SELECTOR, NEXT_YEAR_SELECTOR)
+        driver.execute_script("arguments[0].click();", arrow)
+    except Exception:
+        return False
+    for _ in range(25):  # up to ~5 seconds
+        current = year_label(driver.page_source)
+        # The header disappears while the page re-renders, so wait for a real new label.
+        if current is not None and current != before:
+            return True
+        time.sleep(0.2)
+    return False
+
+# Scrape holiday data for every year the Bank of Thailand website offers
 def get_bot_holidays_with_selenium():
     options = webdriver.ChromeOptions()
     options.add_argument("--headless")
@@ -44,7 +141,7 @@ def get_bot_holidays_with_selenium():
     driver = webdriver.Chrome(options=options)
 
     try:
-        driver.get("https://www.bot.or.th/th/financial-institutions-holiday.html")
+        driver.get(BOT_URL)
 
         # Handle cookie pop-up
         try:
@@ -54,69 +151,21 @@ def get_bot_holidays_with_selenium():
         except Exception:
             pass
 
-        soup = BeautifulSoup(driver.page_source, 'html.parser')
-        holidays = []
-        month_mapping = map_thai_month_to_english()
+        all_holidays = []
+        seen_years = set()
+        for _ in range(MAX_YEARS):
+            page_holidays = parse_holidays(driver.page_source, datetime.now().year)
+            if not page_holidays:
+                break
+            year = page_holidays[0]['date'].year
+            if year in seen_years:
+                break
+            seen_years.add(year)
+            all_holidays.extend(page_holidays)
+            if not go_to_next_year(driver):
+                break
 
-        # Extract year from page content
-        target_year = datetime.now().year  # Default fallback
-        page_title = soup.find('h1', class_='page-title')
-
-        if page_title and page_title.text:
-            import re
-            # Look for Buddhist Era year format
-            be_year_match = re.search(r'25\d{2}', page_title.text)
-            if be_year_match:
-                # Convert from Buddhist Era to Christian Era
-                target_year = int(be_year_match.group(0)) - 543
-            else:
-                # Look for Christian Era year format
-                ce_year_match = re.search(r'20\d{2}', page_title.text)
-                if ce_year_match:
-                    target_year = int(ce_year_match.group(0))
-
-        raw = []
-        for month_group in soup.select(".holiday-group"):
-            month_name = month_group.select_one(".month-title h3")
-            if not month_name:
-                continue
-
-            month_english = month_mapping.get(month_name.text.strip(), None)
-            if not month_english:
-                continue
-
-            for item in month_group.select(".month-holiday-item"):
-                try:
-                    date_text = item.select_one(".item-desc h3:nth-child(1)")
-                    holiday_name = item.select_one(".item-desc h3:nth-child(2)")
-
-                    if not date_text or not holiday_name:
-                        continue
-
-                    parts = date_text.text.split()
-                    day = int(parts[1])
-                    month_num = list(month_mapping.values()).index(month_english) + 1
-                    raw.append((month_num, day, THAI_WEEKDAYS.get(parts[0]), holiday_name.text.strip()))
-                except Exception:
-                    continue
-
-        # Prefer the year implied by the weekdays; else title year; else today's year
-        entries = [(m, d, w) for m, d, w, _ in raw if w is not None]
-        target_year = infer_year_from_weekdays(entries, datetime.now().year) or target_year
-
-        for month_num, day, _, name in raw:
-            try:
-                holiday_date = datetime(target_year, month_num, day)
-            except ValueError:
-                continue
-            holidays.append({
-                'date': holiday_date,
-                'name': name,
-                'description': f"Holiday observed on {holiday_date.strftime('%d %B %Y')}.",
-                'location': "Thailand"
-            })
-
-        return holidays
+        return all_holidays
 
     finally:
         driver.quit()
@@ -181,13 +230,14 @@ def create_ics_file(holidays, project_name="thai_bank_holidays"):
         f.writelines(calendar)
     print(f"File {filepath} created successfully.")
 
-# Main function to scrape holidays and generate .ics file
+# Main function to scrape holidays and generate one .ics file per year
 def main():
     holidays = get_bot_holidays_with_selenium()
-    if holidays:
-        create_ics_file(holidays)
-    else:
+    if not holidays:
         print("No holidays found.")
+        return
+    for year in sorted({h['date'].year for h in holidays}):
+        create_ics_file([h for h in holidays if h['date'].year == year])
 
 if __name__ == "__main__":
     main()
