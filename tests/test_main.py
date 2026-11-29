@@ -4,7 +4,21 @@ import os
 import re
 import tempfile
 from datetime import datetime
-from main import get_bot_holidays_with_selenium, create_ics_file, infer_year_from_weekdays
+import main as main_module
+from main import get_bot_holidays_with_selenium, create_ics_file, infer_year_from_weekdays, parse_holidays
+
+_patchers = []
+
+def setUpModule():
+    # Tests must not wait on real timers (cookie pop-up wait, year-change polling).
+    for target in ("main.WebDriverWait", "main.time.sleep"):
+        patcher = patch(target)
+        patcher.start()
+        _patchers.append(patcher)
+
+def tearDownModule():
+    for patcher in _patchers:
+        patcher.stop()
 
 class TestHolidayScraper(unittest.TestCase):
     @patch("main.webdriver.Chrome")
@@ -210,6 +224,110 @@ class TestIcsHeader(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^VERSION:", text, re.M)), 1)
         self.assertEqual(len(re.findall(r"^PRODID:", text, re.M)), 1)
         self.assertIn("PRODID:-//Thailand Bank Holidays//EN", text)
+
+
+def year_page(year_be, first_weekday, first_day=1, with_item=True):
+    item = f"""<div class="month-holiday-item"><div class="item-desc">
+        <h3>{first_weekday} {first_day}</h3><h3>วันขึ้นปีใหม่</h3></div></div>""" if with_item else ""
+    return f"""
+    <div class="holiday-inner-section">
+      <div class="section-title"><div class="title"><h3>{year_be}</h3>
+        <div class="arrow-next"><i class="right"></i></div></div></div>
+      <div class="holiday-group"><div class="month-title"><h3>มกราคม</h3></div>{item}</div>
+    </div>"""
+
+
+class FakeDriver:
+    """Page that moves to the next year page when the right arrow is clicked."""
+    def __init__(self, pages, blank_reads_after_click=0):
+        self.pages = pages
+        self.index = 0
+        self.blank_reads = 0
+        self.blank_reads_after_click = blank_reads_after_click
+    @property
+    def page_source(self):
+        # The real page drops the year header for a moment while it re-renders.
+        if self.blank_reads > 0:
+            self.blank_reads -= 1
+            return "<div></div>"
+        return self.pages[self.index]
+    def get(self, url):
+        pass
+    def find_element(self, *args):
+        return object()
+    def execute_script(self, script, *args):
+        if self.index < len(self.pages) - 1:
+            self.index += 1
+            self.blank_reads = self.blank_reads_after_click
+    def quit(self):
+        pass
+
+
+class TestSectionTitleYear(unittest.TestCase):
+    def test_year_comes_from_section_title(self):
+        holidays = parse_holidays(year_page(2570, "วันศุกร์"), today_year=2026)
+        self.assertEqual(holidays[0]['date'].strftime('%Y-%m-%d'), "2027-01-01")
+
+    def test_section_title_wins_over_weekday_guess(self):
+        # Weekday says Thursday (2026) but the page header says 2570 (2027).
+        holidays = parse_holidays(year_page(2570, "วันพฤหัสบดี"), today_year=2026)
+        self.assertEqual(holidays[0]['date'].year, 2027)
+
+    def test_accepts_christian_era_header(self):
+        holidays = parse_holidays(year_page(2027, "วันศุกร์"), today_year=2026)
+        self.assertEqual(holidays[0]['date'].year, 2027)
+
+
+class TestAllYears(unittest.TestCase):
+    def _scrape(self, pages, blank_reads_after_click=0):
+        driver = FakeDriver(pages, blank_reads_after_click)
+        with patch("main.webdriver.Chrome", return_value=driver):
+            return get_bot_holidays_with_selenium()
+
+    def test_waits_through_blank_page_while_year_header_re_renders(self):
+        holidays = self._scrape(
+            [year_page(2569, "วันพฤหัสบดี"), year_page(2570, "วันศุกร์")],
+            blank_reads_after_click=3,
+        )
+        self.assertEqual(sorted(h['date'].year for h in holidays), [2026, 2027])
+
+    def test_collects_every_year_until_arrow_stops_changing_page(self):
+        holidays = self._scrape([year_page(2569, "วันพฤหัสบดี"), year_page(2570, "วันศุกร์")])
+        self.assertEqual(sorted(h['date'].year for h in holidays), [2026, 2027])
+
+    def test_stops_at_first_year_without_holidays(self):
+        holidays = self._scrape([
+            year_page(2569, "วันพฤหัสบดี"),
+            year_page(2570, "วันศุกร์"),
+            year_page(2571, "x", with_item=False),
+        ])
+        self.assertEqual(sorted(h['date'].year for h in holidays), [2026, 2027])
+
+    def test_single_year_page_without_arrow_still_works(self):
+        holidays = self._scrape([year_page(2569, "วันพฤหัสบดี")])
+        self.assertEqual([h['date'].year for h in holidays], [2026])
+
+
+class TestMainWritesOneFilePerYear(unittest.TestCase):
+    def test_main_creates_a_file_for_each_year(self):
+        holidays = [
+            {'date': datetime(2026, 1, 1), 'name': "a", 'description': "d", 'location': "Thailand"},
+            {'date': datetime(2027, 1, 1), 'name': "b", 'description': "d", 'location': "Thailand"},
+            {'date': datetime(2027, 5, 1), 'name': "c", 'description': "d", 'location': "Thailand"},
+        ]
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                with patch("main.get_bot_holidays_with_selenium", return_value=holidays):
+                    main_module.main()
+                files = sorted(os.listdir("output"))
+                with open(os.path.join("output", "thai_bank_holidays_2027.ics"), encoding="utf-8") as f:
+                    events_2027 = f.read().count("BEGIN:VEVENT")
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(files, ["thai_bank_holidays_2026.ics", "thai_bank_holidays_2027.ics"])
+        self.assertEqual(events_2027, 2)
 
 
 if __name__ == "__main__":
