@@ -159,6 +159,15 @@ class TestInferYear(unittest.TestCase):
         # 2025-01-01 is Wednesday; same pattern as 2014 and 2031 (outside window or farther).
         self.assertEqual(infer_year_from_weekdays([(1, 1, 2)], today_year=2025), 2025)
 
+    def test_works_for_every_year_up_to_2100(self):
+        # Real calendar data: full-year entries, run during the year and the year before.
+        from datetime import date, timedelta
+        for year in range(2026, 2101):
+            days = [date(year, 1, 1) + timedelta(days=i) for i in (0, 1, 31, 102, 120, 364)]
+            entries = [(d.month, d.day, d.weekday()) for d in days if d.year == year]
+            for today in (year - 1, year):
+                self.assertEqual(infer_year_from_weekdays(entries, today_year=today), year, (year, today))
+
     def test_returns_none_when_no_year_matches(self):
         self.assertIsNone(infer_year_from_weekdays([(1, 1, 3), (1, 2, 0)], today_year=2026))
 
