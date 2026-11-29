@@ -9,6 +9,7 @@ class TestHolidayScraper(unittest.TestCase):
         mock_driver = MagicMock()
         mock_webdriver.return_value = mock_driver
         mock_driver.page_source = """
+        <h1 class="page-title">วันหยุดของสถาบันการเงิน ปี 2568</h1>
         <div class="holiday-group">
             <div class="month-title"><h3>มกราคม</h3></div>
             <div class="month-holiday-item">
@@ -24,6 +25,26 @@ class TestHolidayScraper(unittest.TestCase):
         self.assertEqual(holidays[0]['name'], "วันขึ้นปีใหม่")
         self.assertEqual(holidays[0]['date'].strftime('%Y-%m-%d'), "2025-01-01")
         self.assertEqual(holidays[0]['location'], "Thailand")
+
+    @patch("main.webdriver.Chrome")
+    def test_year_from_buddhist_era_title_2569(self, mock_webdriver):
+        """Year comes from the page title (BE 2569 -> 2026), not from today's date."""
+        mock_driver = MagicMock()
+        mock_webdriver.return_value = mock_driver
+        mock_driver.page_source = """
+        <h1 class="page-title">วันหยุดของสถาบันการเงิน ปี 2569</h1>
+        <div class="holiday-group">
+            <div class="month-title"><h3>มกราคม</h3></div>
+            <div class="month-holiday-item">
+                <div class="item-desc">
+                    <h3>วันพฤหัสบดี 1</h3>
+                    <h3>วันขึ้นปีใหม่</h3>
+                </div>
+            </div>
+        </div>
+        """
+        holidays = get_bot_holidays_with_selenium()
+        self.assertEqual(holidays[0]['date'].strftime('%Y-%m-%d'), "2026-01-01")
 
     @patch("main.webdriver.Chrome")
     def test_handle_missing_holiday_data(self, mock_webdriver):
