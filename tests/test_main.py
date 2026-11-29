@@ -4,7 +4,7 @@ import os
 import re
 import tempfile
 from datetime import datetime
-from main import get_bot_holidays_with_selenium, create_ics_file
+from main import get_bot_holidays_with_selenium, create_ics_file, infer_year_from_weekdays
 
 class TestHolidayScraper(unittest.TestCase):
     @patch("main.webdriver.Chrome")
@@ -142,6 +142,49 @@ class TestStableUid(unittest.TestCase):
                 finally:
                     os.chdir(cwd)
         self.assertNotEqual(uid_for(2026), uid_for(2027))
+
+
+class TestInferYear(unittest.TestCase):
+    # (month, day, weekday) with Monday=0. 2026-01-01 is Thursday, 2026-04-13 is Monday.
+    ENTRIES_2026 = [(1, 1, 3), (1, 2, 4), (4, 13, 0), (12, 31, 3)]
+
+    def test_infers_year_from_weekdays(self):
+        self.assertEqual(infer_year_from_weekdays(self.ENTRIES_2026, today_year=2026), 2026)
+
+    def test_does_not_depend_on_today_when_data_differs(self):
+        # Late 2025 run while the page already shows 2026 data must still give 2026.
+        self.assertEqual(infer_year_from_weekdays(self.ENTRIES_2026, today_year=2025), 2026)
+
+    def test_picks_nearest_year_when_pattern_repeats(self):
+        # 2025-01-01 is Wednesday; same pattern as 2014 and 2031 (outside window or farther).
+        self.assertEqual(infer_year_from_weekdays([(1, 1, 2)], today_year=2025), 2025)
+
+    def test_returns_none_when_no_year_matches(self):
+        self.assertIsNone(infer_year_from_weekdays([(1, 1, 3), (1, 2, 0)], today_year=2026))
+
+    def test_returns_none_for_empty_entries(self):
+        self.assertIsNone(infer_year_from_weekdays([], today_year=2026))
+
+    def test_scraper_uses_weekday_year_over_title(self):
+        with patch("main.webdriver.Chrome") as chrome:
+            driver = MagicMock()
+            chrome.return_value = driver
+            driver.page_source = """
+            <div class="holiday-group">
+                <div class="month-title"><h3>มกราคม</h3></div>
+                <div class="month-holiday-item"><div class="item-desc">
+                    <h3>วันพฤหัสบดี 1</h3><h3>วันขึ้นปีใหม่</h3></div></div>
+                <div class="month-holiday-item"><div class="item-desc">
+                    <h3>วันศุกร์ 2</h3><h3>วันหยุดพิเศษ</h3></div></div>
+            </div>
+            <div class="holiday-group">
+                <div class="month-title"><h3>เมษายน</h3></div>
+                <div class="month-holiday-item"><div class="item-desc">
+                    <h3>วันจันทร์ 13</h3><h3>วันสงกรานต์</h3></div></div>
+            </div>
+            """
+            holidays = get_bot_holidays_with_selenium()
+        self.assertEqual({h['date'].year for h in holidays}, {2026})
 
 
 if __name__ == "__main__":

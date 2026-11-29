@@ -16,6 +16,25 @@ def map_thai_month_to_english():
         'กันยายน': 'September', 'ตุลาคม': 'October', 'พฤศจิกายน': 'November', 'ธันวาคม': 'December'
     }
 
+THAI_WEEKDAYS = {
+    'วันจันทร์': 0, 'วันอังคาร': 1, 'วันพุธ': 2, 'วันพฤหัสบดี': 3,
+    'วันศุกร์': 4, 'วันเสาร์': 5, 'วันอาทิตย์': 6,
+}
+
+# The BOT page has no reliable year heading, but every item shows its weekday.
+# Find the year (nearest to today_year) where all (month, day, weekday) entries match.
+def infer_year_from_weekdays(entries, today_year, window=5):
+    if not entries:
+        return None
+    for offset in sorted(range(-window, window + 1), key=lambda o: (abs(o), -o)):
+        year = today_year + offset
+        try:
+            if all(datetime(year, m, d).weekday() == w for m, d, w in entries):
+                return year
+        except ValueError:  # e.g. Feb 29 in a non-leap year
+            continue
+    return None
+
 # Scrape holiday data from the Bank of Thailand website
 def get_bot_holidays_with_selenium():
     options = webdriver.ChromeOptions()
@@ -56,6 +75,7 @@ def get_bot_holidays_with_selenium():
                 if ce_year_match:
                     target_year = int(ce_year_match.group(0))
 
+        raw = []
         for month_group in soup.select(".holiday-group"):
             month_name = month_group.select_one(".month-title h3")
             if not month_name:
@@ -73,19 +93,28 @@ def get_bot_holidays_with_selenium():
                     if not date_text or not holiday_name:
                         continue
 
-                    day = int(date_text.text.split()[1])
+                    parts = date_text.text.split()
+                    day = int(parts[1])
                     month_num = list(month_mapping.values()).index(month_english) + 1
-
-                    holiday_date = datetime(target_year, month_num, day)
-
-                    holidays.append({
-                        'date': holiday_date,
-                        'name': holiday_name.text.strip(),
-                        'description': f"Holiday observed on {holiday_date.strftime('%d %B %Y')}.",
-                        'location': "Thailand"
-                    })
+                    raw.append((month_num, day, THAI_WEEKDAYS.get(parts[0]), holiday_name.text.strip()))
                 except Exception:
                     continue
+
+        # Prefer the year implied by the weekdays; else title year; else today's year
+        entries = [(m, d, w) for m, d, w, _ in raw if w is not None]
+        target_year = infer_year_from_weekdays(entries, datetime.now().year) or target_year
+
+        for month_num, day, _, name in raw:
+            try:
+                holiday_date = datetime(target_year, month_num, day)
+            except ValueError:
+                continue
+            holidays.append({
+                'date': holiday_date,
+                'name': name,
+                'description': f"Holiday observed on {holiday_date.strftime('%d %B %Y')}.",
+                'location': "Thailand"
+            })
 
         return holidays
 
