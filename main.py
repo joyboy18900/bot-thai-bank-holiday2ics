@@ -142,12 +142,10 @@ def create_ics_file(holidays, project_name="thai_bank_holidays"):
     filepath = os.path.join(output_dir, filename)
 
     # Configure calendar properties
-    calendar = Calendar()
+    calendar = Calendar(creator="-//Thailand Bank Holidays//EN")
     calendar.extra.append(ContentLine(name="X-WR-CALNAME", value=f"Thailand Holidays {year}"))
     calendar.extra.append(ContentLine(name="X-WR-CALDESC", value="Official holidays in Thailand."))
     calendar.extra.append(ContentLine(name="X-WR-TIMEZONE", value="Asia/Bangkok"))
-    calendar.extra.append(ContentLine(name="PRODID", value="-//Thailand Bank Holidays//EN"))
-    calendar.extra.append(ContentLine(name="VERSION", value="2.0"))
     calendar.extra.append(ContentLine(name="METHOD", value="PUBLISH"))
     calendar.extra.append(ContentLine(name="CALSCALE", value="GREGORIAN"))
 
