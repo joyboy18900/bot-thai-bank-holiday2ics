@@ -187,5 +187,21 @@ class TestInferYear(unittest.TestCase):
         self.assertEqual({h['date'].year for h in holidays}, {2026})
 
 
+class TestIcsHeader(unittest.TestCase):
+    def test_version_and_prodid_appear_once(self):
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                create_ics_file([{'date': datetime(2026, 1, 1), 'name': "วันขึ้นปีใหม่", 'description': "d", 'location': "Thailand"}])
+                with open(os.path.join("output", "thai_bank_holidays_2026.ics"), encoding="utf-8") as f:
+                    text = f.read()
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(len(re.findall(r"^VERSION:", text, re.M)), 1)
+        self.assertEqual(len(re.findall(r"^PRODID:", text, re.M)), 1)
+        self.assertIn("PRODID:-//Thailand Bank Holidays//EN", text)
+
+
 if __name__ == "__main__":
     unittest.main()
